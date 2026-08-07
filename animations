@@ -1,0 +1,606 @@
+Snapping = true
+Interpolate = true
+local local_player = game:GetService("Players").LocalPlayer
+
+repeat game["Run Service"].Stepped:Wait() until script.Parent == local_player.PlayerGui
+script.Parent = Instance.new("StringValue")--local_player.PlayerScripts
+
+local Animation = script.Animation.Value
+if Animation == nil then return end
+script.Animation.Value.Parent = Instance.new("StringValue")
+script.Animation.Value = Instance.new("StringValue")
+
+local local_character = local_player.Character
+
+local character = script.Rig.Value
+
+local origin = script.Origin.Value
+while origin:FindFirstChild("AnimationPlayer") do
+	origin.AnimationPlayer.Parent = Instance.new("StringValue")
+	-- game["Run Service"].Stepped:Wait()
+end
+
+local char_owner = false
+
+if character == nil then
+	if origin then
+		if origin:FindFirstChild("StopAnimationControl") then
+			if origin.StopAnimationControl:FindFirstChild("ConfirmDestruction") then
+				origin.StopAnimationControl.ConfirmDestruction:FireServer()
+			end
+		end
+	end
+	return
+end
+if character == local_character then
+	char_owner = true
+end
+
+local animate = {
+	[1] = {
+		ob = local_character:WaitForChild("Humanoid").Animator,
+		origin = local_character:WaitForChild("Humanoid"),
+	},
+	[2] = {
+		ob = local_character:WaitForChild("Animate"),
+		origin = local_character,
+	},
+}
+
+function animator(e)
+	if char_owner == true then
+		animate[2].ob.Disabled = not e
+		if not e == true then
+			for i,v in pairs(animate[1].origin:GetPlayingAnimationTracks()) do
+				v:Stop()
+			end
+		end
+	end
+end
+
+local easingStyles = require(script:WaitForChild"EasingStyles")
+
+function repairedCFrame(cf)
+	local x,y,z,a,b,c,d,e,f,g,h,i=cf:components()
+	local j,k,l=f*g-d*i,a*i-c*g,c*d-a*f
+	local m,n,o=d*l-k*g,j*g-l*a,a*k-j*d
+	local l1,l2,l3=(a^2+d^2+g^2)^0.5,(j^2+k^2+l^2)^0.5,(m^2+n^2+o^2)^0.5
+	return CFrame.new(x,y,z,a/l1,j/l2,m/l3,d/l1,k/l2,n/l3,g/l1,l/l2,o/l3)
+end
+
+function spairs(t, order)
+    -- collect the keys
+    local keys = {}
+    for k in pairs(t) do keys[#keys+1] = k end
+
+    -- if order function given, sort by it by passing the table and keys a, b,
+    -- otherwise just sort the keys y
+    if order then
+        table.sort(keys, function(a,b) return order(t, a, b) end)
+    else
+        table.sort(keys)
+    end
+
+    -- return the iterator function
+    local i = 0
+    return function()
+        i = i + 1
+        if keys[i] then
+            return keys[i], t[keys[i]]
+        end
+    end
+end
+
+local rootPart
+partList = {}
+partListByName = {}
+partToItemMap = {}
+partToLineNumber = {}
+rootPart = nil
+animationController = nil
+partInclude = {}
+
+keyframeList = {}
+loopAnimation = false
+animationPriority = "Core"
+animationFramerate = 1 / 20
+animationLength = 1.0
+
+function loadRig(selectedObject)
+	-- reset the assembly information
+	partList = {}
+	partListByName = {}
+	partToItemMap = {}
+	partToLineNumber = {}
+	rootPart = nil
+				
+	partInclude = {}
+	
+	local getController = function(p)
+		for i, v in pairs(p:GetChildren()) do
+			if v:IsA("Humanoid") or v:IsA("AnimationController") then
+				return v
+			end
+		end
+		return nil
+	end
+	
+	animationController = getController(selectedObject.Parent)
+				
+	-- find the hierarchy
+	--first, gather the info on what's being animated
+	local mBaseItem = { --recursive structure holding hierarchy of items
+		Item = selectedObject,
+		Name = selectedObject.Name,
+		Motor6D = nil,
+		OriginC1 = CFrame.new(),
+		Children = {},
+		Parent = nil,
+	}
+	rootPart = mBaseItem
+		
+	local joints = {}
+	local function recurse(obj)
+		if obj:IsA("Motor6D") or obj:IsA("Motor") then
+			table.insert(joints, obj)
+		end
+		
+		for _, child in pairs(obj:GetChildren()) do
+			recurse(child)
+		end
+	end
+	recurse(rootPart.Item.Parent)
+	
+	local partCount = 1
+	do
+		local visitedParts = {}
+		local function findPairedJoints(parent)
+			local parentObject = parent.Item
+			local childList = {}
+			local jointList = {}
+			for _, joint in pairs(joints) do
+				if (joint.Part1 and joint.Part1.Name == "ProxyPart") or (joint.Part0 and joint.Part0.Name == "ProxyPart") then
+					break 
+				else
+					if joint.Part0 == parentObject and joint.Part1 ~= nil and visitedParts[joint.Part1.Name] == nil then
+						table.insert(childList, joint.Part1)
+						table.insert(jointList, joint)
+					elseif joint.Part1 == parentObject and joint.Part0 ~= nil and visitedParts[joint.Part0.Name] == nil then
+						table.insert(childList, joint.Part0)
+						table.insert(jointList, joint)
+					end
+				end
+			end	
+			return childList, jointList
+		end
+		
+		local function doCalculate(item)
+			visitedParts[item.Name] = item
+				--			mAllItems[#mAllItems+1] = item
+			partList[item.Item] = item
+			partListByName[item.Name] = item
+			partToItemMap[item.Item] = item
+			partToLineNumber[item.Item] = partCount
+			partInclude[item.Name] = true
+				
+			local childList, jointList = findPairedJoints(item)
+			for idx, joinedTo in pairs(childList) do
+				local p = jointList[idx]
+	
+				local it = {
+					Item = joinedTo,
+					Name = joinedTo.Name,
+					Motor6D = p,
+					OriginC1 = repairedCFrame(p.C1),
+					Children = {},
+					Parent = item,
+				}
+				item.Children[#item.Children+1] = it
+				partCount = partCount+1
+				doCalculate(it)
+			end
+		end
+		doCalculate(mBaseItem)
+	end
+end
+
+function keyframeTimeClamp(time)
+	-- clamp to their desired snapping property
+	if time > animationLength then return animationLength end
+	if Snapping == true then
+		--time = round(time / (tickIncrements / 2))
+		--time = time * animationFramerate
+		time = time + (0.05 / 2)
+		local t = time - (time % 0.05)
+		return t
+	end
+
+	return time	
+end
+
+function getClosestPose(time, part)
+	local closestPose = nil
+	
+	for keyframeTime,  keyframe in spairs(keyframeList, function(t, a, b) return t[a].Time < t[b].Time end) do
+		if keyframeTime > time then
+			break
+		end
+		
+		if keyframe.Poses[part] then
+			closestPose = keyframe.Poses[part]
+		end
+	end
+
+	return closestPose
+end
+
+function getClosestNextPose(time, part)
+	local closestPose = nil
+	
+	for keyframeTime,  keyframe in spairs(keyframeList, function(t, a, b) return t[a].Time > t[b].Time end) do
+		if keyframeTime <= time then
+			break
+		end
+		
+		if keyframe.Poses[part] then
+			closestPose = keyframe.Poses[part]
+		end
+	end
+
+	return closestPose
+end
+
+function getMotorC1(data, time)
+	time = keyframeTimeClamp(time)
+	
+	if data.Motor6D and data.Item then
+		local part = data.Item
+		local active = partInclude[part.Name]
+		if active then
+			local lastPose = getClosestPose(time, part)
+			local nextPose = getClosestNextPose(time, part)
+			
+			if lastPose then
+				if Interpolate == true and nextPose and (lastPose.CFrame ~= nextPose.CFrame) and (time ~= lastPose.Time) then
+					local timeChunk = nextPose.Time - lastPose.Time
+					local timeIn = time - lastPose.Time
+					local weight = timeIn / timeChunk
+					
+					--print(lastPose.EasingStyle)
+					weight = easingStyles.GetEasing(lastPose.EasingStyle.Name,lastPose.EasingDirection.Name, 1-weight)
+
+					local lastCFrame = lastPose.CFrame
+					local lastPosition = lastCFrame.p
+					local lastRotation = (lastCFrame - lastPosition)
+					
+					local nextCFrame = nextPose.CFrame
+					local nextPosition = nextCFrame.p
+					local nextRotation = (nextCFrame - nextPosition)
+										
+					
+					local retPos = lastPosition:Lerp(nextPosition, weight)
+					local retRot = lastRotation:lerp(nextRotation, weight)
+					
+					local retVal = lastCFrame:inverse():lerp(nextCFrame:inverse(), weight):inverse() * data.OriginC1--this
+					
+					retVal = repairedCFrame(retVal)
+					return retVal
+				else
+					return lastPose.CFrame * data.OriginC1
+				end
+			else
+				return data.OriginC1
+			end
+		else
+			return data.OriginC1
+		end
+	end
+end
+
+function updateAnimationFramerate()
+	local framesPerSecond = 60 / animationLength
+	animationFramerate = 1 / framesPerSecond
+end
+
+function initializePose(keyframe, part, poseObject, override)
+	local active = partInclude[part.Name]
+	if ((not active and (override == false or override == nil)) or keyframe == nil) then
+		return nil
+	end
+	
+	local pose = keyframe.Poses[part]
+	if (pose == nil and partToItemMap[part] ~= nil and partToItemMap[part].Motor6D ~= nil) then
+
+		local previousPose = getClosestPose(keyframe.Time, part)
+		pose = {}
+		
+		if (previousPose == nil) then
+			pose.CFrame = CFrame.new()
+		else
+			pose.CFrame = previousPose.CFrame
+		end
+		
+		local data = partToItemMap[part]
+		pose.CFrame = getMotorC1(data, keyframe.Time) * data.OriginC1:inverse()
+		
+		pose.Item = partToItemMap[part]
+		pose.Time = keyframe.Time
+		
+		if poseObject then
+			pose.EasingStyle = poseObject.EasingStyle
+			pose.EasingDirection = poseObject.EasingDirection
+		else
+			pose.EasingStyle = Enum.PoseEasingStyle.Linear
+			pose.EasingDirection = Enum.PoseEasingDirection.Out
+		end
+		
+		
+		keyframe.Poses[part] = pose
+	end
+	return pose
+end
+
+function createKeyframe(time)
+	time = keyframeTimeClamp(time)
+	local newKeyframe = keyframeList[time]
+	if (newKeyframe == nil) then
+		newKeyframe = {
+			Time = time,
+			Poses = {},		
+			Name = "Keyframe",
+		}
+
+		if (time <= 0.0) then
+			for part,elem in pairs(partList) do
+				initializePose(newKeyframe, part)
+			end
+		end
+
+		keyframeList[time] = newKeyframe
+	end
+	return newKeyframe
+end
+
+function loadPose(keyframe, pose)
+	local item = partListByName[pose.Name]
+	if item ~= nil and pose.Weight > 0 then
+		local LocalPose = initializePose(keyframe, item.Item, pose, true)
+		if (LocalPose ~= nil) then
+			if (item.OriginC1 ~= nil) then
+				LocalPose.CFrame = item.OriginC1*pose.CFrame:inverse()*item.OriginC1:inverse()
+			else
+				LocalPose.CFrame = pose.CFrame
+			end
+			
+			--Easing Style Importing
+			LocalPose.EasingStyle = pose.EasingStyle
+			LocalPose.EasingDirection = pose.EasingDirection
+			
+		end
+	end
+
+	for id, childPose in pairs(pose:GetChildren()) do
+		loadPose(keyframe, childPose)
+	end
+end
+
+function loadKeyframeSequence(kfs)
+	local keyframes = kfs:GetChildren()
+	
+	animationLength = 0
+	for i, v in pairs(keyframes) do
+		if v:IsA("Keyframe") then
+			if v.Time > animationLength then -- changed
+				animationLength = v.Time
+			end
+		end
+	end
+	
+	--update the framerate so that the keyframes are imported properly
+	animationFramerate = 1 / 60--updateAnimationFramerate()
+	--import the poses
+	local LocalKeyframe = nil
+	for _, keyframe in pairs(keyframes) do
+		if keyframe:IsA("Keyframe") then -- CHANGED
+			--print("\nImporting keyframe "..keyframe.Name.."["..tostring(keyframe.Time).."]")
+			LocalKeyframe = createKeyframe(keyframe.Time)
+			LocalKeyframe.Name = keyframe.Name
+			for __, pose in pairs(keyframe:GetChildren()) do
+				-- game["Run Service"].Stepped:Wait()
+				loadPose(LocalKeyframe, pose)
+			end
+		end
+	end
+	
+	loopAnimation = kfs.Loop
+	animationPriority = kfs.Priority.Name
+end
+
+loadRig(character:WaitForChild("HumanoidRootPart"))
+loadKeyframeSequence(Animation)
+
+local tim = 0
+
+animator(false)
+
+local firstRun = true
+
+local sP = origin.Speed
+
+function getSpeed()
+	return sP.Value
+end
+
+local FinishedPlaying = false
+local Play = false
+
+local Prev = nil
+
+local LP = game.Players.LocalPlayer
+
+local animTrack = nil
+
+function play()
+	if animTrack ~= nil then
+		animTrack:Disconnect()
+		animTrack = nil
+	end
+	animTrack = game:GetService("RunService").Stepped:connect(function(_,step)
+		tim = tim + (animationFramerate * getSpeed())
+		local alpha = tim / animationLength
+		if firstRun == true and tim < 0.1 then
+			alpha = 0.75
+		end
+		for part, data in pairs(partList) do
+			local active = partInclude[part.Name]
+			if data.Motor6D then
+				data.Motor6D.C1 = data.Motor6D.C1:lerp(getMotorC1(data, tim), alpha)
+			end
+		end
+		if tim >= animationLength then
+			firstRun = false
+			if loopAnimation == false then
+				FinishedPlaying = true
+			else
+				tim = 0
+				Play = true
+			end
+		elseif tim >= animationLength/2 then
+			local ContinuePlay = true
+			if Play == true then
+				if character ~= nil then
+					local CanPlay = false
+
+					if character == LP.Character or character.Name == LP.Name.."Bot" then
+						CanPlay = true
+					end
+
+					if LP.PlayerGui:FindFirstChild("Syncs") then
+						if LP.PlayerGui.Syncs:FindFirstChild(character.Name) then
+							CanPlay = true
+						end
+					end
+
+					if CanPlay then
+						if character:FindFirstChild("HumanoidRootPart") and Animation:FindFirstChild("SoundUse") then
+							local allsounds = {}
+
+							for i,v in pairs(character.HumanoidRootPart:GetChildren()) do
+								if v.Name == Animation.SoundUse.Value then
+									allsounds[#allsounds+1] = v
+								end
+							end
+
+							if #allsounds > 0 then
+								local ThisSound = allsounds[math.random(1,#allsounds)]
+								ThisSound:Play()
+								Prev = ThisSound
+								Play = false
+							end
+						end
+					end
+				end
+			end
+		end
+	end)
+end
+
+play()
+
+local rf = nil
+rf = origin:FindFirstChild("Refresh").OnClientEvent:Connect(function()
+	if animTrack ~= nil then
+		animTrack:Disconnect()
+		animTrack = nil
+	end
+	origin.Speed.Value = 1
+	tim = 0
+	firstRun = true
+	task.wait()
+	play()
+end)
+
+local rb
+rb = origin.StopAnimation.OnClientEvent:Connect(function()
+	if FinishedPlaying == false then
+		FinishedPlaying = true
+	end
+end)
+
+local rs
+rs = origin.ChangeSpeed.OnClientEvent:Connect(function(newspeeeeed)
+	local maxspeed = 5
+	local finalspeed = tonumber(newspeeeeed)
+	if finalspeed > 5 then
+		finalspeed = maxspeed
+	end
+	if finalspeed < 0 then
+		finalspeed = 0
+	end
+	origin.Speed.Value = finalspeed
+end)
+
+repeat wait() until FinishedPlaying == true 
+
+if origin then
+	if origin:FindFirstChild("StopAnimationControl") then
+		if origin.StopAnimationControl:FindFirstChild("ConfirmDestruction") then
+			origin.StopAnimationControl.ConfirmDestruction:FireServer()
+		end
+	end
+end
+if animTrack ~= nil then
+	animTrack:Disconnect()
+	animTrack = nil
+end
+
+animator(true)
+
+for part,elem in pairs(partList) do
+	if (elem.Motor6D ~= nil) then
+		elem.Motor6D.CurrentAngle = 0
+		--elem.Motor6D.C1 = elem.OriginC1
+		
+		local Percentage = 1
+		local PercentageHead = 1
+		
+		if character ~= nil then
+			if character:FindFirstChild("Head") then
+				PercentageHead = character.Head.Size.Z
+			end
+			
+			if character:FindFirstChild("Torso") then
+				PercentageHead = character.Torso.Size.Z
+			end
+		end
+		
+		if elem.Motor6D.Name == "Neck" then
+			elem.Motor6D.C1 = CFrame.new(0, -PercentageHead/2, 0, -1, 0, 0, 0, 0, 1, 0, 1, -0)
+		elseif elem.Motor6D.Name == "RootJoint" then
+			elem.Motor6D.C1 = CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, -0)
+		elseif elem.Motor6D.Name == "Left Shoulder" then
+			elem.Motor6D.C1 = CFrame.new(Percentage/2, Percentage/2, 0, 0, 0, -1, 0, 1, 0, 1, -0, 0)
+		elseif elem.Motor6D.Name == "Right Shoulder" then
+			elem.Motor6D.C1 = CFrame.new(-Percentage/2, Percentage/2, 0, 0, 0, 1, 0, 1, -0, -1, 0, 0)
+		elseif elem.Motor6D.Name == "Left Hip" then
+			elem.Motor6D.C1 = CFrame.new(-Percentage/2, Percentage, 0, 0, 0, -1, 0, 1, 0, 1, -0, 0)
+		elseif elem.Motor6D.Name == "Right Hip" then
+			elem.Motor6D.C1 = CFrame.new(Percentage/2, Percentage, 0, 0, 0, 1, 0, 1, -0, -1, 0, 0)
+		elseif elem.Motor6D.Name == "M6DRod" then
+			elem.Motor6D.C1 = CFrame.new(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+		elseif elem.Motor6D.Name == "M6DOrbs" then
+			elem.Motor6D.C1 = CFrame.new(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+		elseif elem.Motor6D.Name == "M6DUpperL" then
+			elem.Motor6D.C1 = CFrame.new(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+		elseif elem.Motor6D.Name == "M6DUpperR" then
+			elem.Motor6D.C1 = CFrame.new(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+		elseif elem.Motor6D.Name == "M6DLowerL" then
+			elem.Motor6D.C1 = CFrame.new(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+		elseif elem.Motor6D.Name == "M6DLowerR" then
+			elem.Motor6D.C1 = CFrame.new(0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1)
+		end
+	end
+end
+rb:disconnect()
+rs:disconnect()
+rf:Disconnect()
